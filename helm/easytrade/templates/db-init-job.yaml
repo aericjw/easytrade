@@ -1,0 +1,97 @@
+{{- if and (not .Values.db.enabled) .Values.database.init.enabled }}
+{{- $host := required "database.host is required when db.enabled is false" .Values.database.host }}
+{{- $port := .Values.database.port | default 1433 }}
+{{- $name := .Values.database.name | default "TradeManagement" }}
+{{- $user := .Values.database.user | default "sa" }}
+{{- $dbImage := .Values.db.image | default dict }}
+{{- $repository := $dbImage.repository | default (printf "%s/db" .Values.global.image.baseRepository) }}
+{{- $tag := $dbImage.tag | default .Values.global.image.tag }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-db-init
+  labels:
+    {{- include "easytrade.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-1"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+data:
+  init.sh: |
+    #!/bin/bash
+    # Seeds an external SQL Server / Azure SQL database with the EasyTrade schema.
+    # Idempotent: does nothing if dbo.Packages already exists.
+    SQLCMD="/opt/mssql-tools/bin/sqlcmd -S ${DB_HOST},${DB_PORT} -d ${DB_NAME} -U ${DB_USER} -P ${DB_PASSWORD} -N -b"
+
+    echo "Waiting for ${DB_HOST}/${DB_NAME}..."
+    for i in $(seq 1 24); do
+      $SQLCMD -Q "SELECT 1" > /dev/null 2>&1 && break
+      echo "not ready yet (attempt ${i})..."
+      sleep 5
+      if [ "$i" -eq 24 ]; then echo "Database unreachable"; exit 1; fi
+    done
+
+    INITIALIZED=$($SQLCMD -h -1 -W -Q "SET NOCOUNT ON; SELECT CASE WHEN OBJECT_ID('dbo.Packages', 'U') IS NULL THEN 0 ELSE 1 END" | tr -d '[:space:]')
+    if [ "$INITIALIZED" = "1" ]; then
+      echo "Schema already initialized, skipping"
+      exit 0
+    fi
+
+    echo "Empty database, running initialization scripts"
+    cd /my-app || exit 1
+    for f in packages accounts balance products instruments pricing ownedinstruments trades balancehistory creditcardorders creditcardorderstatus creditcards; do
+      echo "Running sql-${f}.sql"
+      # Azure SQL Database cannot switch databases with USE; we connect to the target DB directly.
+      sed -E '/^[[:space:]]*USE[[:space:]]+\[?TradeManagement\]?/Id' "sql-${f}.sql" | $SQLCMD || { echo "sql-${f}.sql failed"; exit 1; }
+    done
+    echo "Initialization done"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-db-init
+  labels:
+    {{- include "easytrade.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 5
+  template:
+    spec:
+      restartPolicy: Never
+      {{- with .Values.db.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: db-init
+          image: "{{ $repository }}:{{ $tag }}"
+          command: ["/bin/bash", "/scripts/init.sh"]
+          env:
+            - name: DB_HOST
+              value: {{ $host | quote }}
+            - name: DB_PORT
+              value: {{ $port | quote }}
+            - name: DB_NAME
+              value: {{ $name | quote }}
+            - name: DB_USER
+              value: {{ $user | quote }}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-connection-strings
+                  key: SA_PASSWORD
+          {{- with .Values.database.init.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: scripts
+          configMap:
+            name: {{ .Release.Name }}-db-init
+{{- end }}

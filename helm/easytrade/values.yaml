@@ -10,6 +10,30 @@ global:
   # Environment variables to be added to all pods
   env: {}
 
+# Labels to apply to the release namespace by a pre-install/upgrade hook Job, before any
+# app pods are created. Example: { dynatrace.com/inject: "true" }
+namespace:
+  labels: {}
+  kubectlImage: registry.k8s.io/kubectl:v1.34.0
+
+# Connection details for the app services' shared database.
+# Defaults point at the in-cluster `db` StatefulSet (db.enabled below).
+# Override host/user/password/encrypt to point at an external database
+# (e.g. Azure SQL Database) and set db.enabled: false to skip deploying
+# the in-cluster StatefulSet.
+database:
+  host: null # defaults to "<release-name>-db"
+  port: 1433
+  name: TradeManagement
+  user: sa
+  password: "yourStrong(!)Password"
+  encrypt: false
+  # When db.enabled is false, run a post-install/upgrade Job that seeds the external
+  # database with the EasyTrade schema. No-op if dbo.Packages already exists.
+  init:
+    enabled: true
+    resources: {}
+
 accountservice:
   enabled: true
   # Example of overriding the image repository for a specific service
