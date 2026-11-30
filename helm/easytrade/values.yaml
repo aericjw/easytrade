@@ -1,3 +1,9 @@
+# Labels to apply to the release namespace by a pre-install/upgrade hook Job, before any
+# app pods are created. Example: { dynatrace.com/inject: "true" }
+namespace:
+  labels: {}
+  kubectlImage: registry.k8s.io/kubectl:v1.34.0
+
 global:
   dynatrace:
     version: 1.1.1
